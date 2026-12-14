@@ -47,8 +47,7 @@ pipeline {
             steps {
                 sh '''
                     docker save cloudweave-backend:latest cloudweave-frontend:latest -o cloudweave-images.tar
-                    docker cp cloudweave-images.tar desktop-control-plane:/tmp/cloudweave-images.tar
-                    docker exec desktop-control-plane ctr -n k8s.io images import /tmp/cloudweave-images.tar
+                    docker exec -i desktop-control-plane ctr -n k8s.io images import - < cloudweave-images.tar
                     rm cloudweave-images.tar
                 '''
             }
@@ -58,11 +57,37 @@ pipeline {
             steps {
                 sh '''
                     kubectl apply -f k8s/cloudweave.yaml
-                    kubectl rollout restart deployment/backend deployment/frontend -n cloudweave
-                    kubectl rollout status deployment/backend -n cloudweave --timeout=180s
-                    kubectl rollout status deployment/frontend -n cloudweave --timeout=180s
+
+                    kubectl rollout restart deployment/backend deployment/frontend -n ${K8S_NAMESPACE}
+
+                    kubectl rollout status deployment/backend -n ${K8S_NAMESPACE} --timeout=180s
+
+                    kubectl rollout status deployment/frontend -n ${K8S_NAMESPACE} --timeout=180s
                 '''
             }
+        }
+
+        stage('Verify Deployment') {
+            steps {
+                sh '''
+                    kubectl get pods -n ${K8S_NAMESPACE}
+                    kubectl get services -n ${K8S_NAMESPACE}
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CloudWeave CI/CD pipeline completed successfully!'
+        }
+
+        failure {
+            echo 'CloudWeave pipeline failed. Check the stage logs.'
+        }
+
+        always {
+            echo 'CloudWeave pipeline execution finished.'
         }
     }
 }
