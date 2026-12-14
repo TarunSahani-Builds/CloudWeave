@@ -1,10 +1,12 @@
+import os
 import sqlite3
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-DB = "cloudweave.db"
+DB = os.getenv("CLOUDWEAVE_DB", "cloudweave.db")
+os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
 
 def connect():
     db = sqlite3.connect(DB)
