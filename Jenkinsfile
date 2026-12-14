@@ -1,8 +1,9 @@
+
 pipeline {
     agent any
 
-    options {
-        timestamps()
+    environment {
+        K8S_NAMESPACE = 'cloudweave'
     }
 
     stages {
@@ -23,23 +24,45 @@ pipeline {
 
         stage('Backend Validation') {
             steps {
+                dir('backend') {
+                    sh '''
+                        python3 -m venv venv
+                        venv/bin/pip install -r requirements.txt
+                        venv/bin/python -m compileall -q app
+                    '''
+                }
+            }
+        }
+
+        stage('Build Docker Images') {
+            steps {
                 sh '''
-                    python3 -m venv .venv
-                    .venv/bin/python -m pip install --upgrade pip
-                    .venv/bin/pip install -r backend/requirements.txt
-                    PYTHONPATH=backend .venv/bin/python -m compileall -q backend/app
-                    PYTHONPATH=backend .venv/bin/python -c "from app.main import app; print('CloudWeave API loaded:', app.title)"
+                    docker build -t cloudweave-backend:latest ./backend
+                    docker build -t cloudweave-frontend:latest ./frontend
                 '''
             }
         }
-    }
 
-    post {
-        success {
-            echo 'CloudWeave CI completed successfully.'
+        stage('Load Images into Kubernetes') {
+            steps {
+                sh '''
+                    docker save cloudweave-backend:latest cloudweave-frontend:latest -o cloudweave-images.tar
+                    docker cp cloudweave-images.tar desktop-control-plane:/tmp/cloudweave-images.tar
+                    docker exec desktop-control-plane ctr -n k8s.io images import /tmp/cloudweave-images.tar
+                    rm cloudweave-images.tar
+                '''
+            }
         }
-        failure {
-            echo 'CloudWeave CI failed. Review the stage logs.'
+
+        stage('Deploy to Kubernetes') {
+            steps {
+                sh '''
+                    kubectl apply -f k8s/cloudweave.yaml
+                    kubectl rollout restart deployment/backend deployment/frontend -n cloudweave
+                    kubectl rollout status deployment/backend -n cloudweave --timeout=180s
+                    kubectl rollout status deployment/frontend -n cloudweave --timeout=180s
+                '''
+            }
         }
     }
 }
