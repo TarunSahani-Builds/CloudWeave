@@ -36,3 +36,14 @@ export const deleteFirewallRule = (id) =>
   request(`/api/firewall-rules/${id}`, {
     method: 'DELETE',
   })
+
+export const updateDeployment = (id, deployment) =>
+  request(`/api/deployments/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(deployment),
+  })
+
+export const deleteDeployment = (id) =>
+  request(`/api/deployments/${id}`, {
+    method: 'DELETE',
+  })

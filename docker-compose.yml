@@ -2,11 +2,13 @@ services:
   backend:
     build:
       context: ./backend
+      network: host
     container_name: cloudweave-backend
     ports:
       - "8000:8000"
     volumes:
       - cloudweave_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
@@ -23,6 +25,16 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    restart: unless-stopped
+
+
+  app-proxy:
+    image: nginx:alpine
+    container_name: cloudweave-app-proxy
+    ports:
+      - "8090:80"
+    volumes:
+      - ./proxy/default.conf:/etc/nginx/conf.d/default.conf:ro
     restart: unless-stopped
 
 volumes:

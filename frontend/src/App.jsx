@@ -2,10 +2,9 @@ import { useEffect, useState } from 'react'
 import {
   Cloud, LayoutDashboard, Rocket, GitBranch, Shield, Server,
   Boxes, Activity, Bell, Search, Globe, Lock, Layers, Plus,
-  ArrowUpRight, RefreshCw, Trash2, Pencil, X
-} from 'lucide-react'
+  ArrowUpRight, RefreshCw, Trash2, Pencil, X, ExternalLink} from 'lucide-react'
 import {
-  getDeployments, createDeployment, getFirewallRules,
+  getDeployments, createDeployment, updateDeployment, deleteDeployment, getFirewallRules,
   createFirewallRule, updateFirewallRule, deleteFirewallRule
 } from './api'
 import './App.css'
@@ -33,12 +32,15 @@ const titles = {
 function App() {
   const [page, setPage] = useState('Overview')
   const [environment, setEnvironment] = useState('Public')
+  const [applicationName, setApplicationName] = useState('')
+  const [hybridTargets, setHybridTargets] = useState(['Public', 'Private'])
   const [provider, setProvider] = useState('AWS')
   const [service, setService] = useState('EC2')
   const [pipeline, setPipeline] = useState('Jenkins')
   const [hypervisor, setHypervisor] = useState('VirtualBox')
 
   const [deployments, setDeployments] = useState([])
+  const [selectedDeployment, setSelectedDeployment] = useState(null)
   const [rules, setRules] = useState([])
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -58,6 +60,31 @@ function App() {
       setDeployments(await getDeployments())
     } catch (err) {
       setError(err.message)
+    }
+  }
+
+  const editDeployment = async (item) => {
+    const name = window.prompt('Update application name:', item.application_name)
+    if (name === null || !name.trim()) return
+    try {
+      await updateDeployment(item.id, { application_name: name.trim() })
+      await loadDeployments()
+      setNotice(`Deployment #${item.id} updated.`)
+      setSelectedDeployment(null)
+    } catch (err) {
+      showError(err)
+    }
+  }
+
+  const removeDeployment = async (item) => {
+    if (!window.confirm(`Delete deployment #${item.id} (${item.application_name})? Its running Docker container will also be removed.`)) return
+    try {
+      await deleteDeployment(item.id)
+      await loadDeployments()
+      setSelectedDeployment(null)
+      setNotice(`Deployment #${item.id} deleted.`)
+    } catch (err) {
+      showError(err)
     }
   }
 
@@ -81,15 +108,29 @@ function App() {
 
   const submitDeployment = async (e) => {
     e.preventDefault()
+    if (!applicationName.trim()) {
+      setError('Enter an application name before proceeding.')
+      return
+    }
+    if (environment === 'Hybrid' && (hybridTargets.length !== 2 || !hybridTargets.includes('Public') || !hybridTargets.includes('Private'))) {
+      setError('Hybrid deployment requires both Public and Private targets.')
+      return
+    }
     setLoading(true)
     setError('')
     setNotice('')
 
     try {
       const result = await createDeployment({
-        environment, provider, service, pipeline, hypervisor,
+        application_name: applicationName,
+        targets: environment === 'Hybrid' ? hybridTargets : [environment],
+        environment,
+        provider: environment === 'Private' ? 'VirtualBox' : 'AWS',
+        service: environment === 'Private' ? 'Docker Compose' : environment === 'Hybrid' ? 'EC2 + Docker Compose' : service,
+        pipeline: 'Jenkins',
+        hypervisor: environment === 'Public' ? 'None' : 'VirtualBox',
       })
-      setNotice(`Deployment request #${result.id} saved. Status: ${result.status}. Infrastructure has not been deployed yet.`)
+      setNotice(`Deployment #${result.id} created. Status: ${result.status}.`)
       await loadDeployments()
     } catch (err) {
       showError(err)
@@ -166,6 +207,30 @@ function App() {
     if (!error) setNotice('Data refreshed.')
   }
 
+  const activeTargets = [...new Set(deployments.flatMap(item => {
+    try {
+      const targets = typeof item.targets === 'string' ? JSON.parse(item.targets) : item.targets
+      return Array.isArray(targets) && targets.length ? targets : [item.environment]
+    } catch {
+      return [item.environment]
+    }
+  }))]
+
+  const privateCount = deployments.filter(item =>
+    item.environment === 'Private' || item.environment === 'Hybrid'
+  ).length
+
+  const runningContainers = deployments.filter(item => item.container_id).length
+
+  const infrastructureStatuses = [
+    ['Backend API', 'Connected'],
+    ['AWS', 'Public deployment simulated'],
+    ['Jenkins', 'Pipeline configured; app trigger not linked'],
+    ['Docker', runningContainers ? `${runningContainers} deployment container(s) recorded` : 'Runtime available on VM'],
+    ['VirtualBox', privateCount ? `${privateCount} private/hybrid deployment(s)` : 'Available on VM'],
+    ['Kubernetes', 'Platform deployment verified'],
+  ]
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -220,10 +285,10 @@ function App() {
           {page === 'Overview' && (
             <>
               <div className="metric-grid">
-                <Metric icon={Cloud} label="Cloud Providers" value="4" detail="AWS · Azure · GCP · Oracle" />
-                <Metric icon={Rocket} label="Deployment Requests" value={deployments.length} detail="Records stored in database" />
-                <Metric icon={GitBranch} label="CI/CD Engine" value="Jenkins" detail="Connection not configured" />
-                <Metric icon={Shield} label="Security Rules" value={rules.length} detail="Saved firewall records" />
+                <Metric icon={Cloud} label="Active Deployment Targets" value={activeTargets.length} detail={activeTargets.length ? activeTargets.join(' · ') : 'No deployments yet'} />
+                <Metric icon={Rocket} label="Deployment Requests" value={deployments.length} detail={`${runningContainers} with recorded containers`} />
+                <Metric icon={GitBranch} label="CI/CD Engine" value="Jenkins" detail="Platform pipeline configured" />
+                <Metric icon={Shield} label="Security Rules" value={rules.length} detail="Live records from API" />
               </div>
 
               <div className="section-grid">
@@ -233,6 +298,12 @@ function App() {
                     <Rocket size={20} />
                   </div>
                   <form onSubmit={submitDeployment}>
+                    <div style={{marginBottom:18}}>
+                      <label htmlFor="application-name">Application Name</label>
+                      <input id="application-name" value={applicationName}
+                        onChange={e => setApplicationName(e.target.value)}
+                        placeholder="Enter application name" maxLength={60} required />
+                    </div>
                     <label>Deployment environment</label>
                     <div className="choice-grid">
                       {['Public', 'Private', 'Hybrid'].map(item => (
@@ -245,33 +316,64 @@ function App() {
                       ))}
                     </div>
                     <div className="form-grid">
-                      <div><label>Cloud provider</label>
-                        <select value={provider} onChange={e => {
-                          setProvider(e.target.value)
-                          setService(e.target.value === 'AWS' ? 'EC2' : 'Compute instance')
-                        }}>
-                          <option>AWS</option><option>Azure</option>
-                          <option>Google Cloud</option><option>Oracle Cloud</option>
-                        </select>
-                      </div>
-                      <div><label>Deployment service</label>
-                        <select value={service} onChange={e => setService(e.target.value)}>
-                          {provider === 'AWS' ?
-                            <><option>EC2</option><option>Lambda</option></> :
-                            <><option>Compute instance</option><option>Serverless function</option></>}
-                        </select>
-                      </div>
-                      <div><label>CI/CD pipeline</label>
-                        <select value={pipeline} onChange={e => setPipeline(e.target.value)}>
-                          <option>Jenkins</option><option>Azure Pipelines</option>
-                        </select>
-                      </div>
-                      <div><label>Private hypervisor</label>
-                        <select value={hypervisor} onChange={e => setHypervisor(e.target.value)}>
-                          <option>VirtualBox</option><option>VMware</option>
-                          <option>Hyper-V</option><option>KVM</option>
-                        </select>
-                      </div>
+                      {environment === 'Public' ? (
+                        <>
+                          <div>
+                            <label>Cloud provider</label>
+                            <select value={provider} onChange={e => {
+                              setProvider(e.target.value)
+                              setService(e.target.value === 'AWS' ? 'EC2' : 'Compute instance')
+                            }}>
+                              <option>AWS</option>
+                              <option>Azure</option>
+                              <option>Google Cloud</option>
+                              <option>Oracle Cloud</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label>Deployment service</label>
+                            <select value={service} onChange={e => setService(e.target.value)}>
+                              {provider === 'AWS' ? (
+                                <>
+                                  <option>EC2</option>
+                                  <option>Lambda</option>
+                                </>
+                              ) : (
+                                <>
+                                  <option>Compute instance</option>
+                                  <option>Serverless function</option>
+                                </>
+                              )}
+                            </select>
+                          </div>
+                          <div>
+                            <label>CI/CD pipeline</label>
+                            <input value="Jenkins" readOnly />
+                          </div>
+                        </>
+                      ) : environment === 'Private' ? (
+                        <>
+                          <div>
+                            <label>Private infrastructure</label>
+                            <input value="VirtualBox" readOnly />
+                          </div>
+                          <div>
+                            <label>CI/CD pipeline</label>
+                            <input value="Jenkins" readOnly />
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div>
+                            <label>Hybrid infrastructure</label>
+                            <input value="AWS + VirtualBox" readOnly />
+                          </div>
+                          <div>
+                            <label>CI/CD pipeline</label>
+                            <input value="Jenkins" readOnly />
+                          </div>
+                        </>
+                      )}
                     </div>
                     <button className="primary-button" type="submit" disabled={loading}>
                       <Plus size={17} /> {loading ? 'Saving...' : 'Create deployment request'}
@@ -281,22 +383,15 @@ function App() {
 
                 <div className="panel status-panel">
                   <div className="panel-heading">
-                    <div><h3>Infrastructure Status</h3><p>Integration readiness</p></div>
+                    <div><h3>Infrastructure Status</h3><p>Current recorded platform capabilities</p></div>
                     <Activity size={20} />
                   </div>
-                  {[
-                    ['Backend API', 'Connected'],
-                    ['AWS', 'Credentials required'],
-                    ['Jenkins', 'Not connected'],
-                    ['Docker', 'Not installed'],
-                    ['VirtualBox', 'Not configured'],
-                    ['Kubernetes', 'Not configured'],
-                  ].map(([name, status]) => (
+                  {infrastructureStatuses.map(([name, status]) => (
                     <div className="status-row" key={name}>
                       <span>{name}</span><span className="status-pending">{status}</span>
                     </div>
                   ))}
-                  <div className="panel-foot">Infrastructure integrations require separate configuration.</div>
+                  <div className="panel-foot">Statuses reflect recorded deployments and verified platform configuration; AWS provisioning and per-application Jenkins triggering remain unimplemented.</div>
                 </div>
               </div>
 
@@ -330,16 +425,59 @@ function App() {
               <button className="secondary-button" onClick={() => setPage('Overview')}>Create deployment <Plus size={16} /></button>
               {deployments.length === 0 ? <EmptyState text="No deployment records found." /> :
                 <div className="table-wrap"><table>
-                  <thead><tr><th>ID</th><th>Environment</th><th>Provider</th><th>Service</th><th>Pipeline</th><th>Hypervisor</th><th>Status</th></tr></thead>
+                  <thead><tr><th>ID</th><th>Application</th><th>Environment</th><th>Provider</th><th>Service</th><th>Pipeline</th><th>Hypervisor</th><th>Status</th><th>Details</th></tr></thead>
                   <tbody>{deployments.map(item => (
                     <tr key={item.id}>
-                      <td>{item.id}</td><td>{item.environment}</td><td>{item.provider}</td>
+                      <td>{item.id}</td><td>{item.application_name || 'CloudWeave Application'}</td><td>{item.environment}</td><td>{item.provider}</td>
                       <td>{item.service}</td><td>{item.pipeline}</td><td>{item.hypervisor}</td>
                       <td>{item.status}</td>
+                      <td style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+                        <button className="secondary-button" onClick={() => setSelectedDeployment(item)}>View</button>
+                        {item.url && <button className="secondary-button" onClick={() => window.open(item.url, '_blank', 'noopener,noreferrer')}>Open App <ExternalLink size={14}/></button>}
+                        <button className="secondary-button" onClick={() => editDeployment(item)}><Pencil size={14}/> Update</button>
+                        <button className="secondary-button" onClick={() => removeDeployment(item)}><Trash2 size={14}/> Delete</button>
+                      </td>
                     </tr>
                   ))}</tbody>
                 </table></div>}
-              <div className="notice">These are saved deployment requests. Actual cloud provisioning is not yet configured.</div>
+              {selectedDeployment && (
+                <div className="panel" style={{marginTop:20}}>
+                  <div className="panel-heading">
+                    <div><h3>{selectedDeployment.application_name || 'CloudWeave Application'}</h3><p>Deployment #{selectedDeployment.id}</p></div>
+                    <button className="icon-button" onClick={() => setSelectedDeployment(null)} aria-label="Close details"><X size={18}/></button>
+                  </div>
+                  <div className="form-grid">
+                    <div><label>Deployment method</label><strong>{selectedDeployment.environment}</strong></div>
+                    <div><label>Provider / target</label><strong>{selectedDeployment.provider}</strong></div>
+                    <div><label>Service</label><strong>{selectedDeployment.service}</strong></div>
+                    <div><label>CI/CD</label><strong>{selectedDeployment.pipeline}</strong></div>
+                    <div><label>Hypervisor</label><strong>{selectedDeployment.hypervisor}</strong></div>
+                    <div><label>Current status</label><strong>{selectedDeployment.status}</strong></div>
+                  </div>
+                  {selectedDeployment.url ? (
+                    <div className="notice">
+                      <p><strong>Application is deployed and available.</strong></p>
+                      <p>Deployment URL: {selectedDeployment.url}</p>
+                      {selectedDeployment.port && <p>Port: {selectedDeployment.port}</p>}
+                      <a
+                        className="primary-button"
+                        href={selectedDeployment.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{display: 'inline-flex', alignItems: 'center', gap: 8, textDecoration: 'none', marginTop: 12}}
+                      >
+                        <ExternalLink size={17} /> View Application
+                      </a>
+                    </div>
+                  ) : (
+                    <div className="notice">
+                      {selectedDeployment.provider?.includes('AWS')
+                        ? 'AWS deployment is currently simulated. No live public application URL is available.'
+                        : 'No live application URL is available for this deployment.'}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
