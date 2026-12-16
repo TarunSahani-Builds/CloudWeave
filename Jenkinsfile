@@ -4,6 +4,8 @@ pipeline {
 
     environment {
         K8S_NAMESPACE = 'cloudweave'
+        VM_HOST = 'host.docker.internal'
+        VM_PORT = '2222'
     }
 
     stages {
@@ -67,7 +69,7 @@ pipeline {
             }
         }
 
-        stage('Verify Deployment') {
+        stage('Verify Kubernetes Deployment') {
             steps {
                 sh '''
                     kubectl get pods -n ${K8S_NAMESPACE}
@@ -75,11 +77,87 @@ pipeline {
                 '''
             }
         }
+
+        stage('Deploy to Private VM') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'cloudweave-vm-ssh',
+                        keyFileVariable: 'VM_SSH_KEY',
+                        usernameVariable: 'VM_USER'
+                    )
+                ]) {
+                    sh '''
+                        set -e
+
+                        echo "Checking private VM SSH connection..."
+
+                        ssh -i "$VM_SSH_KEY" \
+                            -o BatchMode=yes \
+                            -o ConnectTimeout=10 \
+                            -o StrictHostKeyChecking=accept-new \
+                            -p "$VM_PORT" \
+                            "$VM_USER@$VM_HOST" "hostname"
+
+                        echo "Preparing CloudWeave deployment package..."
+
+                        tar \
+                            --exclude='.git' \
+                            --exclude='node_modules' \
+                            --exclude='venv' \
+                            --exclude='.venv' \
+                            --exclude='__pycache__' \
+                            --exclude='*.db' \
+                            -czf - . |
+                        ssh -i "$VM_SSH_KEY" \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=accept-new \
+                            -p "$VM_PORT" \
+                            "$VM_USER@$VM_HOST" '
+                                set -e
+                                mkdir -p ~/CloudWeave
+                                tar -xzf - -C ~/CloudWeave
+                                cd ~/CloudWeave
+                                docker compose up --build -d
+                            '
+
+                        echo "Private VM deployment command completed."
+                    '''
+                }
+            }
+        }
+
+        stage('Verify Private VM Deployment') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'cloudweave-vm-ssh',
+                        keyFileVariable: 'VM_SSH_KEY',
+                        usernameVariable: 'VM_USER'
+                    )
+                ]) {
+                    sh '''
+                        ssh -i "$VM_SSH_KEY" \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=accept-new \
+                            -p "$VM_PORT" \
+                            "$VM_USER@$VM_HOST" '
+                                cd ~/CloudWeave
+                                docker compose ps
+                                curl -fsS http://localhost:8000/health
+                                echo
+                                curl -fsSI http://localhost:8081
+                            '
+                    '''
+                }
+            }
+        }
     }
 
     post {
         success {
             echo 'CloudWeave CI/CD pipeline completed successfully!'
+            echo 'Kubernetes and Private VM deployment stages completed.'
         }
 
         failure {
